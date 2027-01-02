@@ -16,6 +16,9 @@ double vmnorm(int n, double *v, double *w)
 
 	vm = 0.;
 	for (i = 1; i <= n; i++) {
+		/* A zero error tolerance gives w = inf; a zero v still counts as 0. */
+		if (v[i] == 0. && isinf(w[i]))
+			continue;
 		double weighted = fabs(v[i]) * w[i];
 		if (!isfinite(weighted))
 			return INFINITY;
