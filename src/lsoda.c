@@ -706,7 +706,8 @@ int lsoda(struct lsoda_context_t * ctx, double *y, double *t, double tout) {
 					if ((tnext - tcrit) * _C(h) <= 0.)
 						break;
 					_C(h) = (tcrit - _C(tn)) * (1. - 4. * ETA);
-					if (ctx->state == 2)
+					/* a pending -1 (method switch) also covers the new h */
+					if (ctx->state == 2 && _C(jstart) >= 0)
 						_C(jstart) = -2;
 					break;
 			}		/* end switch   */
@@ -835,7 +836,8 @@ int lsoda(struct lsoda_context_t * ctx, double *y, double *t, double tout) {
 						if ((tnext - tcrit) * _C(h) <= 0.)
 							continue;
 						_C(h) = (tcrit - _C(tn)) * (1. - 4. * ETA);
-						_C(jstart) = -2;
+						if (_C(jstart) >= 0)
+							_C(jstart) = -2;
 						continue;
 					}
 				}	/* end if ( itask == 4 )   */

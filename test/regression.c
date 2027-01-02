@@ -1,7 +1,8 @@
 /*
  * Regression tests for
- *  (1) a pending method switch surviving a one-step return, and
- *  (2) the automatic first Adams step on a problem that is stiff at t = 0.
+ *  (1) a pending method switch surviving a one-step return,
+ *  (2) the automatic first Adams step on a problem that is stiff at t = 0, and
+ *  (3) a pending method switch surviving a step clipped to tcrit (itask 4, 5).
  * Exit status is nonzero on failure.
  */
 #include <stdio.h>
@@ -75,6 +76,60 @@ static void test_switch(void)
 	}
 }
 
+/* One-step (itask 2) to the first method switch, or, if stop_nst > 0, until
+ * that many steps have been taken. */
+static void to_switch(struct lsoda_context_t *ctx, double *y, double *t, double tend, int stop_nst)
+{
+	do {
+		lsoda(ctx, y, t, tend);
+	} while (ctx->state > 0 && *t < tend && (stop_nst > 0 ? ctx->common->nst < stop_nst
+	                                         : ctx->common->meth == ctx->common->mused));
+}
+
+/* Put tcrit just past the first method switch, so that the step after the
+ * switch is clipped, then integrate on to tend.  With itask 4 the switching
+ * step and the clipping happen inside one call; with itask 5 the solver
+ * returns in between.  The switch must still be completed: losing it leaves
+ * the solver on the old method's coefficients and it takes many more steps. */
+static void test_tcrit_switch(int itask)
+{
+	double atol[3] = {1e-6, 1e-10, 1e-6}, rtol[3] = {1e-4, 1e-4, 1e-4};
+	double y[3] = {1.0, 0.0, 0.0}, t = 0.;
+	const double tend = 4e5;
+	struct lsoda_opt_t opt = {0};
+	opt.rtol = rtol; opt.atol = atol; opt.itask = 2; opt.mxstep = 100000;
+	struct lsoda_context_t ctx = { .function = rober, .neq = 3, .data = NULL, .state = 1 };
+
+	/* locate the switch */
+	if (!lsoda_prepare(&ctx, &opt)) { printf("prepare failed\n"); exit(2); }
+	to_switch(&ctx, y, &t, tend, 0);
+	if (ctx.state != 2 || ctx.common->meth == ctx.common->mused) {
+		CHECK(0, "itask %d: no method switch before t=%g", itask, tend);
+		lsoda_free(&ctx);
+		return;
+	}
+	const int nsw = ctx.common->nst;
+	const double tcrit = ctx.common->tn + 0.5 * ctx.common->h;
+	lsoda_free(&ctx);
+
+	/* repeat the same steps and hit tcrit with the requested itask */
+	y[0] = 1.0; y[1] = y[2] = 0.; t = 0.;
+	ctx.state = 1; opt.itask = 2;
+	if (!lsoda_prepare(&ctx, &opt)) { printf("prepare failed\n"); exit(2); }
+	to_switch(&ctx, y, &t, tend, itask == 4 ? nsw - 1 : nsw);
+	opt.itask = itask; opt.tcrit = tcrit;
+	lsoda(&ctx, y, &t, tcrit);
+	CHECK(ctx.state == 2 && ctx.common->nst == nsw + 1,
+	      "itask %d: state %d, %d steps, switch was at step %d", itask, ctx.state, ctx.common->nst, nsw);
+	opt.tcrit = tend;
+	while (ctx.state == 2 && t < tend)
+		lsoda(&ctx, y, &t, tend);
+	/* the same integration without the clipped step takes about 300 steps */
+	CHECK(ctx.state == 2 && ctx.common->nst < 1000,
+	      "itask %d: switch lost at tcrit: state %d, %d steps to t=%g", itask, ctx.state, ctx.common->nst, t);
+	lsoda_free(&ctx);
+}
+
 /* y0' = -y0, y1' = -lam (y1 - 0.04 y0), y(0) on the slow manifold. */
 static double lam;
 static int slowfast(double t, double *y, double *d, void *data)
@@ -106,6 +161,8 @@ static void test_startup(double l, double rt, double at, double bound)
 int main(void)
 {
 	test_switch();
+	test_tcrit_switch(4);
+	test_tcrit_switch(5);
 	/* controls that already worked before the startup change */
 	test_startup(1e3, 1e-1, 1e-4, 5.);
 	test_startup(1e6, 1e-1, 1e-4, 5.);
